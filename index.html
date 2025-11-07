@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"> 
+    <title>Radio Iglesia - Transmisión y Comunidad</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Variables globales (proporcionadas por el entorno de Canvas)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        if (Object.keys(firebaseConfig).length > 0) {
+            window.app = initializeApp(firebaseConfig);
+            window.db = getFirestore(window.app);
+            window.auth = getAuth(window.app);
+            setLogLevel('debug'); // Mostrar logs de Firestore
+            
+            // Autenticación
+            onAuthStateChanged(window.auth, async (user) => {
+                if (!user) {
+                    if (initialAuthToken) {
+                        try {
+                            await signInWithCustomToken(window.auth, initialAuthToken);
+                        } catch (error) {
+                            console.error("Error signing in with custom token:", error);
+                            await signInAnonymously(window.auth);
+                        }
+                    } else {
+                        await signInAnonymously(window.auth);
+                    }
+                }
+                // Una vez autenticado (anónima o con token), el userId está disponible
+                window.userId = window.auth.currentUser?.uid || crypto.randomUUID();
+                console.log("Authenticated User ID:", window.userId);
+
+                // Disparar la lógica de carga de datos si es necesario después de la autenticación
+                if (window.onAuthReady) {
+                    window.onAuthReady();
+                }
+            });
+            
+        } else {
+            console.warn("Firebase configuration is missing. Data persistence will not work.");
+        }
+    </script>
+    <style>
+        /* Configuración global de la fuente Inter y un tema oscuro */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+            background-color: #0d0d0d; /* Fondo muy oscuro */
+        }
+        
+        /* --- Paleta de Color Naranja Dorado Cobre (SIN CAMBIOS) --- */
+        .accent-color { background-color: #F27A3A; }
+        .light-glow-text { color: #FFB380; }
+        .accent-border { border-color: #F27A3A; }
+        .warm-glow {
+            box-shadow: 0 0 10px rgba(242, 122, 58, 0.5), 0 0 20px rgba(255, 179, 128, 0.3);
+        }
+        
+        /* --- ESTILO FLOTANTE PARA MINISTERIOS Y AHORA EVENTOS (SIN CAMBIOS) --- */
+        .ministry-glow-card {
+            box-shadow: 0 6px 20px rgba(242, 122, 58, 0.4), 0 0 8px rgba(255, 179, 128, 0.6); 
+            transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+            cursor: pointer;
+            transform: translateY(0); 
+            border-radius: 1rem; 
+        }
+        .ministry-glow-card:hover {
+            box-shadow: 0 12px 40px rgba(242, 122, 58, 0.7), 0 0 20px rgba(255, 179, 128, 0.9); 
+            transform: translateY(-8px) scale(1.02); 
+        }
+        
+        /* Contenedor del reproductor de Twitch (SIN CAMBIOS) */
+        .twitch-container {
+            position: relative;
+            width: 100%;
+            padding-bottom: 56.25%; /* 16:9 Aspect Ratio */
+            height: 0;
+            overflow: hidden;
+            border-radius: 1rem;
+        }
+        .twitch-container iframe {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* --- ESTILOS DE LÍNEA DE TIEMPO (AJUSTADOS PARA MÓVIL) --- */
+        #historyTimeline {
+            overflow-y: scroll; 
+            max-height: 80vh; 
+            padding-top: 1rem;
+            padding-bottom: 1rem;
+            position: relative; 
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+            /* Añadir padding a la izquierda para el layout móvil */
+            padding-left: 2rem; 
+        }
+        #historyTimeline::-webkit-scrollbar {
+            display: none; 
+        }
+
+        /* Línea vertical (Móvil-First: Izquierda) */
+        #timeline-line {
+            position: absolute;
+            left: 1.5rem; /* Anclado a la izquierda */
+            width: 2px;
+            background-color: #333; 
+            height: 100%;
+            transform: none; /* No centrar en móvil */
+            z-index: 0;
+        }
+
+        /* Indicador de posición (puntito de color) (Móvil-First: Izquierda) */
+        #timeline-indicator {
+            position: absolute;
+            left: 1.5rem; /* Anclado a la izquierda */
+            top: 0; 
+            width: 12px;
+            height: 12px;
+            background-color: #F27A3A; 
+            border-radius: 50%;
+            transform: translateX(-50%); /* Solo para centrar el punto en la línea de 2px */
+            z-index: 20;
+            transition: top 0.3s ease-out; 
+            box-shadow: 0 0 15px #F27A3A;
+        }
+
+        /* Punto de cada ítem (Móvil-First: Izquierda) */
+        .timeline-dot {
+            position: absolute;
+            top: 50%;
+            left: 1.5rem; /* Anclado a la izquierda */
+            width: 16px;
+            height: 16px;
+            background-color: #FFB380; 
+            border-radius: 50%;
+            border: 3px solid #0d0d0d; 
+            transform: translate(-50%, -50%);
+            z-index: 10;
+        }
+
+        /* Contenido de la tarjeta (Alternando izquierda/derecha) (Móvil-First: Derecha de la línea) */
+        .timeline-content-card {
+            background-color: #1a1a1a;
+            border-radius: 1rem;
+            padding: 1.5rem;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+            transition: opacity 0.5s ease-out, transform 0.5s ease-out;
+            opacity: 0.6; 
+            transform: scale(0.98); 
+        }
+        .timeline-item.active .timeline-content-card {
+            opacity: 1; 
+            transform: scale(1);
+        }
+        
+        /* MEDIA QUERY: Revertir al diseño centrado de escritorio */
+        @media (min-width: 768px) {
+            #historyTimeline {
+                padding-left: 1rem; /* Quitar el padding extra cuando se centre */
+            }
+            #timeline-line,
+            #timeline-indicator,
+            .timeline-dot {
+                left: 50%; /* Volver al centro en desktop */
+            }
+            #timeline-line {
+                transform: translateX(-50%); /* Centrar la línea en desktop */
+            }
+        }
+        
+        /* --- ESTILOS PARA EL CARRUSEL CONTINUO (SIN CAMBIOS) --- */
+        @keyframes marquee {
+            0% { transform: translateX(0); }
+            100% { transform: translateX(-50%); } 
+        }
+        
+        .marquee-container {
+            overflow: hidden;
+            white-space: nowrap;
+            padding: 20px 0;
+            display: flex;
+        }
+
+        .marquee {
+            display: inline-block;
+            animation: marquee 60s linear infinite;
+            width: 200%;
+            flex-shrink: 0;
+        }
+
+        .marquee-image {
+            width: 150px; 
+            height: 100px;
+            object-fit: cover;
+            border-radius: 0.5rem;
+            margin: 0 10px;
+            display: inline-block;
+            border: 2px solid #F27A3A;
+            box-shadow: 0 0 10px rgba(242, 122, 58, 0.5);
+        }
+
+        .marquee-container:hover .marquee {
+            animation-play-state: paused;
+        }
+        
+    </style>
+</head>
+<body>
+
+    <div class="min-h-screen text-white">
+        <header class="bg-[#1a1a1a] p-4 shadow-xl border-b border-[#333]">
+            <div class="container mx-auto flex justify-between items-center">
+                <h1 class="text-xl sm:text-3xl font-extrabold light-glow-text">
+                    <i data-lucide="radio" class="inline-block mr-2 w-6 h-6"></i> 
+                    <span id="header-title-text"><span class="hidden sm:inline">Radio Iglesia</span> Comunidad</span>
+                </h1>
+                <div class="flex space-x-2 sm:space-x-4 items-center">
+                    
+                    <button id="show-history-button" class="p-2 px-3 sm:px-4 rounded-full bg-[#F27A3A] hover:bg-[#FFB380] text-[#1a1a1a] font-semibold transition" title="Nuestra Historia">
+                        <i data-lucide="scroll" class="inline-block w-4 h-4 sm:w-5 sm:h-5 sm:mr-2"></i> 
+                        <span class="hidden md:inline">Historia</span>
+                    </button>
+                    
+                    <a id="link-facebook" href="https://facebook.com/tu-pagina" target="_blank" title="Facebook">
+                        <button class="p-2 rounded-full bg-[#333] hover:accent-color transition">
+                            <i data-lucide="facebook" class="w-5 h-5 sm:w-6 sm:h-6 text-white"></i>
+                        </button>
+                    </a>
+                    
+                    <a id="link-instagram" href="https://instagram.com/tu-usuario" target="_blank" title="Instagram">
+                        <button class="p-2 rounded-full bg-[#333] hover:accent-color transition">
+                            <i data-lucide="instagram" class="w-5 h-5 sm:w-6 sm:h-6 text-white"></i>
+                        </button>
+                    </a>
+                    
+                    <button id="lang-toggle" class="p-2 rounded-full bg-[#333] hover:accent-color transition" title="Cambiar Idioma">
+                        <i data-lucide="languages" class="w-5 h-5 sm:w-6 sm:h-6 text-white"></i>
+                    </button>
+                    
+                </div>
+            </div>
+        </header>
+
+        <main class="container mx-auto p-4 md:p-8">
+            
+            <section id="twitch-section" class="mb-12">
+                <h2 class="text-2xl md:text-4xl font-bold mb-6 md:mb-8 text-center text-red-500 light-glow-text">
+                    <i data-lucide="zap" class="inline-block mr-2 w-6 h-6 md:w-7 md:h-7"></i>
+                    ¡EN VIVO AHORA! Transmisión por Twitch
+                </h2>
+                <div class="bg-[#1a1a1a] p-2 md:p-4 rounded-xl warm-glow border border-[#333]">
+                    <div class="twitch-container">
+                        <iframe 
+                           src="https://player.twitch.tv/?channel=radioharesucitado&parent=haresucitado.github.io&muted=false&autoplay=true" 
+                            title="Twitch Live Stream"
+                            allowfullscreen 
+                            loading="lazy">
+                        </iframe>
+                    </div>
+                    <p id="twitch-note" class="text-center mt-3 text-xs sm:text-sm text-gray-400">Canal de ejemplo: 'gemini'. Edita el código con tu canal real.</p>
+                </div>
+            </section>
+            
+            <section id="schedule-section" class="mb-12">
+                <h2 id="schedule-section-title" class="text-2xl md:text-4xl font-bold mb-6 md:mb-8 text-center light-glow-text">Horarios de Culto y Actividades</h2>
+                <div class="bg-[#1a1a1a] p-4 md:p-8 rounded-xl warm-glow border border-[#333]">
+                    <div id="schedule-container" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        </div>
+                    <p id="schedule-message" class="text-center mt-6 text-sm sm:text-lg font-semibold light-glow-text border-t border-[#333] pt-4">
+                        ¡Te esperamos en la presencia de Dios! Trae a un amigo.
+                    </p>
+                </div>
+            </section>
+            
+            <section id="ministries-section" class="mb-12">
+                <h2 id="ministries-section-title" class="text-2xl md:text-4xl font-bold mb-6 md:mb-8 text-center light-glow-text">Nuestros Ministerios</h2>
+                
+                <div id="ministries-container" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+                    </div>
+            </section>
+            
+            <section id="carousel-section" class="mb-12">
+                <div class="bg-[#1a1a1a] p-4 rounded-xl warm-glow border border-[#333]">
+                    <h3 id="carousel-title" class="text-xl sm:text-2xl font-bold mb-4 text-center light-glow-text">Momentos de Comunidad</h3>
+                    <div id="carousel-container" class="marquee-container">
+                        <div id="marquee-content-1" class="marquee"></div>
+                        <div id="marquee-content-2" class="marquee"></div>
+                    </div>
+                </div>
+            </section>
+            
+            <section id="calendar-section" class="mb-12">
+                <h2 id="calendar-section-title" class="text-2xl md:text-4xl font-bold mb-6 md:mb-8 text-center light-glow-text">Próximos Eventos</h2>
+                <div class="bg-[#1a1a1a] p-4 md:p-8 rounded-xl warm-glow border border-[#333]">
+                    <div id="calendar-view" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                        </div>
+                </div>
+            </section>
+            
+        </main>
+    </div>
+
+    <div id="ministryDetailModal" class="modal-backdrop fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 z-50 hidden"
+         onclick="this.classList.add('hidden')">
+        <div id="ministryDetailContent" class="w-full max-w-lg" onclick="event.stopPropagation()">
+            </div>
+        
+        <button onclick="document.getElementById('ministryDetailModal').classList.add('hidden')"
+                class="absolute top-4 right-4 text-white hover:text-red-400 p-3 rounded-full bg-[#1a1a1a] warm-glow transition-colors focus:outline-none">
+            <i data-lucide="x" class="w-6 h-6"></i>
+        </button>
+    </div>
+
+    <div id="eventDetailModal" class="modal-backdrop fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 z-50 hidden"
+         onclick="this.classList.add('hidden')">
+        <div id="eventDetailContent" class="w-full max-w-xl" onclick="event.stopPropagation()">
+            </div>
+        
+        <button onclick="document.getElementById('eventDetailModal').classList.add('hidden')"
+                class="absolute top-4 right-4 text-white hover:text-red-400 p-3 rounded-full bg-[#1a1a1a] warm-glow transition-colors focus:outline-none">
+            <i data-lucide="x" class="w-6 h-6"></i>
+        </button>
+    </div>
+
+    <div id="historyModal" class="modal-backdrop fixed inset-0 bg-black flex items-center justify-center p-4 z-50 hidden"
+         onclick="this.classList.add('hidden')">
+        <div class="w-full h-full max-w-4xl max-h-[90vh] bg-[#0d0d0d] p-4 sm:p-6 rounded-xl shadow-2xl warm-glow border border-[#333]" onclick="event.stopPropagation()">
+            <h3 id="history-modal-title" class="text-2xl sm:text-3xl font-bold text-center mb-4 sm:mb-6 light-glow-text sticky top-0 bg-[#0d0d0d] z-30 py-2">Nuestra Historia de Fe</h3>
+            
+            <div id="historyTimeline" class="relative">
+                <div id="timeline-line"></div>
+                <div id="timeline-indicator"></div>
+                
+                </div>
+        </div>
+        
+        <button onclick="document.getElementById('historyModal').classList.add('hidden')"
+                class="absolute top-4 right-4 text-white hover:text-red-400 p-3 rounded-full bg-[#1a1a1a] warm-glow transition-colors focus:outline-none">
+            <i data-lucide="x" class="w-6 h-6"></i>
+        </button>
+    </div>
+
+
+    <script>
+        // --- VARIABLES GLOBALES ---
+        let currentLang = 'es'; 
+        const historyItems = [];
+        
+        // --- DATOS: Ministerios (SIN CAMBIOS) ---
+        const MINISTRIES = [
+            { id: 'alabanza', icon: 'music', title: { es: 'Ministerio de Alabanza', en: 'Worship Ministry' }, leaderName: 'David & Ana Martínez', cedulaId: 'C-8.765.432 (Referencia)', phone: '+507 6677-8899', contactDirection: 'Zona Central, Templo Principal', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Alabanza' },
+            { id: 'misiones', icon: 'globe', title: { es: 'Ministerio de Misiones', en: 'Missions Ministry' }, leaderName: 'Pastor Juan López', cedulaId: 'C-1.234.567 (Referencia)', phone: '+507 6000-1122', contactDirection: 'Enfoque Global, África y Asia', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Misiones' },
+            { id: 'social', icon: 'hand-heart', title: { es: 'Obra Social (Diaconado)', en: 'Social Work (Diaconate)' }, leaderName: 'Hermana Marta Ríos', cedulaId: 'C-9.876.543 (Referencia)', phone: '+507 6333-4455', contactDirection: 'Comedores Comunitarios, Área Rural', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Social' },
+            { id: 'damas', icon: 'flower', title: { es: 'Ministerio de Damas', en: 'Ladies Ministry' }, leaderName: 'Líder Sofía Torres', cedulaId: 'C-7.654.321 (Referencia)', phone: '+507 6777-8800', contactDirection: 'Crecimiento Personal y Oración', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Damas' },
+            { id: 'jovenes', icon: 'zap', title: { es: 'Ministerio de Jóvenes', en: 'Youth Ministry' }, leaderName: 'Javier & Laura Soto', cedulaId: 'C-6.543.210 (Referencia)', phone: '+507 6222-3344', contactDirection: 'Actividades de 18 a 30 años', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Jovenes' },
+            { id: 'prejovenes', icon: 'user-plus', title: { es: 'Pre Jóvenes (Adolescentes)', en: 'Pre-Youth (Teens)' }, leaderName: 'Hermano Carlos Paz', cedulaId: 'C-5.432.109 (Referencia)', phone: '+507 6111-2233', contactDirection: 'Grupo de 12 a 17 años, Reuniones Sabatinas', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+PreJovenes' },
+            { id: 'ninos', icon: 'baby', title: { es: 'Ministerio de Niños', en: 'Children\'s Ministry' }, leaderName: 'Maestra Elena Vega', cedulaId: 'C-4.321.098 (Referencia)', phone: '+507 6888-9900', contactDirection: 'Escuela Dominical, 2 a 11 años', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Ninos' },
+            { id: 'caballeros', icon: 'shield', title: { es: 'Ministerio de Caballeros', en: 'Men\'s Ministry' }, leaderName: 'Manuel Hernández', cedulaId: 'C-3.210.987 (Referencia)', phone: '+507 6555-6677', contactDirection: 'Eventos de Hombres y Discipulado', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Caballeros' },
+            { id: 'mujeres', icon: 'heart-handshake', title: { es: 'Ministerio de Mujeres (General)', en: 'Women\'s Ministry (General)' }, leaderName: 'Pastora Raquel Díaz', cedulaId: 'C-2.109.876 (Referencia)', phone: '+507 6999-0011', contactDirection: 'Apoyo Familiar y Matrimonial', photoUrl: 'https://placehold.co/400x400/F27A3A/ffffff?text=Lider+Mujeres' },
+        ];
+        
+        // --- DATOS: Eventos (SIN CAMBIOS) ---
+        const EVENTS = [
+            { id: 1, title: { es: 'Vigilia de Oración', en: 'Prayer Vigil' }, date: 'Viernes 10/11', time: '8:00 PM', location: 'Templo Principal', ministryId: 'alabanza', 
+              flyerUrl: 'https://placehold.co/600x350/F27A3A/000000?text=Flyer+Vigilia+Oración', 
+              description: { es: 'Una noche dedicada a la intercesión y adoración profunda por las necesidades de la iglesia y la comunidad. ¡Únete para clamar por avivamiento!', en: 'A night dedicated to deep intercession and worship for the needs of the church and community. Join us to cry out for revival!' },
+              eventLink: 'https://ejemplo.com/vigilia-registro' },
+              
+            { id: 2, title: { es: 'Almuerzo de Damas', en: 'Ladies Luncheon' }, date: 'Sábado 11/11', time: '12:00 PM', location: 'Salón de Eventos', ministryId: 'damas',
+              flyerUrl: 'https://placehold.co/600x350/F27A3A/000000?text=Flyer+Almuerzo+Damas', 
+              description: { es: 'Tiempo de compañerismo, enseñanza y fortalecimiento para todas las mujeres. Habrá oradoras invitadas y actividades especiales.', en: 'Time of fellowship, teaching, and strengthening for all women. There will be guest speakers and special activities.'},
+              eventLink: 'https://ejemplo.com/almuerzo-registro' },
+              
+            { id: 3, title: { es: 'Servicio Misionero Especial', en: 'Special Missionary Service' }, date: 'Domingo 12/11', time: '10:00 AM', location: 'Templo Principal', ministryId: 'misiones',
+              flyerUrl: 'https://placehold.co/600x350/F27A3A/000000?text=Flyer+Misiones+Globales', 
+              description: { es: 'Conoce los avances de nuestra obra misionera global. Contaremos con la visita de un misionero de campo que compartirá su testimonio.', en: 'Learn about the progress of our global missionary work. We will have a visiting field missionary who will share their testimony.'},
+              eventLink: 'https://ejemplo.com/misiones-online' },
+              
+            { id: 4, title: { es: 'Noche de Jóvenes', en: 'Youth Night' }, date: 'Viernes 17/11', time: '7:30 PM', location: 'Auditorio Anexo', ministryId: 'jovenes',
+              flyerUrl: 'https://placehold.co/600x350/F27A3A/000000?text=Flyer+Noche+Jóvenes', 
+              description: { es: 'Una velada de música, juegos y una palabra poderosa para conectar a la juventud con el propósito de Dios. ¡Trae a tus amigos!', en: 'An evening of music, games, and a powerful word to connect youth with God\'s purpose. Bring your friends!'},
+              eventLink: 'https://ejemplo.com/jovenes-youtube' },
+        ];
+        
+        // --- DATOS: Historia de la Iglesia (Con traducción) ---
+        const CHURCH_HISTORY = [
+            { id: 1, year: '1985', title: { es: 'Fundación y Primer Culto', en: 'Founding and First Service' }, text: { es: 'La congregación inicia con un pequeño grupo de familias en una casa, sentando las bases de la fe.', en: 'The congregation started with a small group of families in a house, laying the foundations of faith.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=1985+Inicio' },
+            { id: 2, year: '1990', title: { es: 'Construcción del Primer Templo', en: 'Construction of the First Temple' }, text: { es: 'Se logra adquirir el primer terreno y se inicia la construcción del templo principal con esfuerzo de la comunidad.', en: 'The first plot of land was acquired, and the construction of the main temple began with the community\'s effort.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=1990+Templo' },
+            { id: 3, year: '1995', title: { es: 'Apertura de Escuela Dominical', en: 'Opening of Sunday School' }, text: { es: 'Se organiza formalmente la Escuela Dominical para la enseñanza bíblica a niños y jóvenes.', en: 'Sunday School was formally organized for the biblical teaching of children and youth.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=1995+Escuela' },
+            { id: 4, year: '2001', title: { es: 'Lanzamiento de Misiones Globales', en: 'Launch of Global Missions' }, text: { es: 'El primer equipo misionero es enviado al extranjero, marcando el inicio de la obra global.', en: 'The first missionary team was sent abroad, marking the beginning of the global work.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2001+Misiones' },
+            { id: 5, year: '2005', title: { es: 'Expansión de Obra Social', en: 'Expansion of Social Work' }, text: { es: 'Se funda el comedor comunitario, alcanzando a más de 500 personas semanalmente.', en: 'The community kitchen was founded, reaching over 500 people weekly.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2005+Social' },
+            { id: 6, year: '2010', title: { es: 'Inauguración del Auditorio Anexo', en: 'Inauguration of the Annex Auditorium' }, text: { es: 'Un nuevo espacio dedicado a eventos juveniles y conferencias es completado y dedicado al Señor.', en: 'A new space dedicated to youth events and conferences was completed and dedicated to the Lord.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2010+Auditorio' },
+            { id: 7, year: '2015', title: { es: 'Inicio de la Radio Online', en: 'Start of Online Radio' }, text: { es: 'Nace "Radio Iglesia", llevando la Palabra a través de internet por primera vez.', en: '"Church Radio" was born, bringing the Word through the internet for the first time.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2015+Radio' },
+            { id: 8, year: '2018', title: { es: 'Programas de Discipulado Estructural', en: 'Structural Discipleship Programs' }, text: { es: 'Se implementa un currículo formal de discipulado para la formación de nuevos líderes.', en: 'A formal discipleship curriculum was implemented for the training of new leaders.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2018+Liderazgo' },
+            { id: 9, year: '2020', title: { es: 'Transición Digital (COVID)', en: 'Digital Transition (COVID)' }, text: { es: 'Durante la pandemia, la iglesia se adapta completamente al formato virtual, incluyendo Twitch.', en: 'During the pandemic, the church fully adapted to the virtual format, including Twitch.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2020+Digital' },
+            { id: 10, year: '2025', title: { es: 'Celebración de 40 Años y Visión Futura', en: '40th Anniversary Celebration and Future Vision' }, text: { es: 'Celebramos 40 años de ministerio y se lanza la visión para la siguiente década, enfocada en la juventud.', en: 'We celebrate 40 years of ministry and launch the vision for the next decade, focused on youth.' }, imageUrl: 'https://placehold.co/600x400/F27A3A/0d0d0d?text=2025+40Años' },
+        ];
+        
+        // --- DATOS: Horarios de Culto (SIN CAMBIOS) ---
+        const SCHEDULE = [
+            { day: { es: 'Lunes', en: 'Monday' }, activity: { es: 'Culto', en: 'Service' }, time: '8:00 PM' },
+            { day: { es: 'Martes', en: 'Tuesday' }, activity: { es: 'Oración', en: 'Prayer' }, time: '8:00 PM' },
+            { day: { es: 'Miércoles', en: 'Wednesday' }, activity: { es: 'Clases de Discipulado', en: 'Discipleship Classes' }, time: '8:00 PM' },
+            { day: { es: 'Jueves', en: 'Thursday' }, activity: { es: 'Día de Oración', en: 'Day of Prayer' }, time: '8:00 PM' },
+            { day: { es: 'Viernes', en: 'Friday' }, activity: { es: 'Culto de Sociedades', en: 'Societies Service' }, time: '8:00 PM' },
+            { day: { es: 'Sábado', en: 'Saturday' }, activity: { es: 'Culto', en: 'Service' }, time: '8:00 PM' },
+            { day: { es: 'Domingo (Mañana)', en: 'Sunday (Morning)' }, activity: { es: 'Culto', en: 'Service' }, time: '9:00 AM - 11:00 AM' },
+            { day: { es: 'Domingo (Tarde)', en: 'Sunday (Afternoon)' }, activity: { es: 'Culto', en: 'Service' }, time: '12:00 PM' },
+        ];
+        
+        // --- DATOS: 20 Imágenes para el Carrusel Continuo (SIN CAMBIOS) ---
+        const CAROUSEL_IMAGES = [];
+        for (let i = 1; i <= 20; i++) {
+            CAROUSEL_IMAGES.push(`https://placehold.co/150x100/333333/F27A3A?text=Foto+${i}`);
+        }
+
+
+        // Diccionario para traducciones (SIN CAMBIOS)
+        const DICTIONARY = {
+            'es': {
+                'ministries_title': 'Nuestros Ministerios',
+                'events_title': 'Próximos Eventos',
+                'modal_title': 'Detalles del Ministerio',
+                'leader': 'Líder(es)',
+                'idCard': 'Cédula/ID de Referencia',
+                'phone': 'Teléfono de Contacto',
+                'direction': 'Área de Contacto/Enfoque',
+                'event_modal_title': 'Detalles del Evento',
+                'event_story': 'Historia / Descripción del Evento',
+                'event_link': 'Enlace/Registro del Evento',
+                'twitch_section_title': '¡EN VIVO AHORA! Transmisión por Twitch',
+                'twitch_note': "Canal de ejemplo: 'gemini'. Edita el código con tu canal real.",
+                'date': 'Fecha',
+                'location': 'Lugar',
+                'close': 'Cerrar',
+                'history_button': 'Nuestra Historia', 
+                'history_modal_title': 'Nuestra Historia de Fe',
+                'schedule_title': 'Horarios de Culto y Actividades', 
+                'schedule_message': '¡Te esperamos en la presencia de Dios! Trae a un amigo.',
+                'main_title': '<span class="hidden sm:inline">Radio Iglesia</span> Comunidad', 
+                'carousel_title': 'Momentos de Comunidad'
+            },
+            'en': {
+                'ministries_title': 'Our Ministries',
+                'events_title': 'Upcoming Events',
+                'modal_title': 'Ministry Details',
+                'leader': 'Leader(s)',
+                'idCard': 'ID Card/Reference ID',
+                'phone': 'Contact Phone',
+                'direction': 'Contact Area/Focus',
+                'event_modal_title': 'Event Details',
+                'event_story': 'Story / Event Description',
+                'event_link': 'Event Link/Registration',
+                'twitch_section_title': 'LIVE NOW! Twitch Stream',
+                'twitch_note': "Example channel: 'gemini'. Edit the code with your actual channel.",
+                'date': 'Date',
+                'location': 'Location',
+                'close': 'Close',
+                'history_button': 'Our History',
+                'history_modal_title': 'Our History of Faith',
+                'schedule_title': 'Service and Activity Schedule', 
+                'schedule_message': 'We await you in God\'s presence! Bring a friend.',
+                'main_title': '<span class="hidden sm:inline">Church Radio</span> Community', 
+                'carousel_title': 'Community Moments'
+            }
+        };
+
+        // --- FUNCIONES DE RENDERIZADO Y LÓGICA DE UI ---
+
+        // Expone la función al scope global para que los onclicks funcionen
+        window.showMinistryDetail = showMinistryDetail; 
+        window.showEventDetail = showEventDetail;
+        window.showHistoryModal = showHistoryModal;
+
+        /**
+         * Muestra el modal con los detalles del ministerio. (SIN CAMBIOS)
+         */
+        function showMinistryDetail(ministryId) {
+            const ministry = MINISTRIES.find(m => m.id === ministryId);
+            if (!ministry) return;
+
+            const modal = document.getElementById('ministryDetailModal');
+            const content = document.getElementById('ministryDetailContent');
+            const langDict = DICTIONARY[currentLang];
+
+            // Se obtiene el título traducido
+            const translatedTitle = ministry.title[currentLang] || ministry.title.es; 
+
+            content.innerHTML = `
+                <div class="p-6 rounded-xl bg-[#1a1a1a] shadow-2xl warm-glow border border-[#444] w-full max-w-lg mx-auto transform transition-all duration-300">
+                    <h3 class="text-2xl font-bold text-center mb-6 light-glow-text">${langDict.modal_title}: ${translatedTitle}</h3>
+
+                    <div class="flex flex-col items-center mb-6">
+                        <img src="${ministry.photoUrl}" alt="${langDict.leader} de ${translatedTitle}" 
+                             class="w-32 h-32 object-cover rounded-full border-4 accent-border shadow-xl mb-4"
+                             onerror="this.onerror=null; this.src='https://placehold.co/400x400/1a1a1a/F27A3A?text=No+Foto';"
+                             loading="lazy">
+                        
+                        <p class="text-xl font-semibold text-white">${ministry.leaderName}</p>
+                    </div>
+
+                    <div class="space-y-4 text-sm md:text-base">
+                        <div class="flex items-start border-b border-[#333] pb-2">
+                            <span class="text-gray-400 font-medium w-1/3">${langDict.idCard}:</span>
+                            <span class="text-white w-2/3 break-words">${ministry.cedulaId}</span>
+                        </div>
+                        <div class="flex items-start border-b border-[#333] pb-2">
+                            <span class="text-gray-400 font-medium w-1/3">${langDict.phone}:</span>
+                            <span class="text-white w-2/3 break-words">${ministry.phone}</span>
+                        </div>
+                        <div class="flex items-start">
+                            <span class="text-gray-400 font-medium w-1/3">${langDict.direction}:</span>
+                            <span class="text-white w-2/3 break-words">${ministry.contactDirection}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+            modal.classList.remove('hidden');
+        }
+
+        /**
+         * Muestra el modal con los detalles del evento. (SIN CAMBIOS)
+         */
+        function showEventDetail(eventId) {
+            const event = EVENTS.find(e => e.id === eventId);
+            if (!event) return;
+
+            const modal = document.getElementById('eventDetailModal');
+            const content = document.getElementById('eventDetailContent');
+            const langDict = DICTIONARY[currentLang];
+
+            // Se obtiene el título y la descripción traducida
+            const translatedTitle = event.title[currentLang] || event.title.es;
+            const translatedDescription = event.description[currentLang] || event.description.es;
+
+            content.innerHTML = `
+                <div class="p-6 rounded-xl bg-[#1a1a1a] shadow-2xl warm-glow border border-[#444] w-full mx-auto transform transition-all duration-300">
+                    <h3 class="text-2xl font-bold text-center mb-6 light-glow-text">${langDict.event_modal_title}: ${translatedTitle}</h3>
+
+                    <img src="${event.flyerUrl}" alt="Flyer del Evento: ${translatedTitle}" 
+                         class="w-full object-cover rounded-lg border-2 accent-border shadow-lg mb-6"
+                         onerror="this.onerror=null; this.src='https://placehold.co/600x350/1a1a1a/F27A3A?text=Flyer+No+Disponible';"
+                         loading="lazy">
+                    
+                    <div class="mb-6">
+                        <p class="text-lg font-semibold text-white mb-2">${langDict.event_story}</p>
+                        <p class="text-gray-300 bg-[#2a2a2a] p-4 rounded-lg">${translatedDescription}</p>
+                    </div>
+
+                    <div class="space-y-3">
+                        <div class="flex justify-between items-center text-sm md:text-base border-b border-[#333] pb-2">
+                            <span class="text-gray-400 font-medium">${langDict.date}:</span>
+                            <span class="text-white font-semibold">${event.date} - ${event.time}</span>
+                        </div>
+                        <div class="flex justify-between items-center text-sm md:text-base border-b border-[#333] pb-2">
+                            <span class="text-gray-400 font-medium">${langDict.location}:</span>
+                            <span class="text-white">${event.location}</span>
+                        </div>
+                        <a href="${event.eventLink}" target="_blank" class="block w-full text-center accent-color text-white font-bold py-3 px-4 rounded-xl hover:opacity-90 transition transform hover:scale-[1.01] shadow-lg">
+                            <i data-lucide="external-link" class="inline-block mr-2 w-5 h-5"></i>
+                            ${langDict.event_link}
+                        </a>
+                    </div>
+                </div>
+            `;
+            // Asegúrate de que los iconos dentro del modal se rendericen
+            lucide.createIcons();
+            modal.classList.remove('hidden');
+        }
+
+        /**
+         * Muestra el modal de la Historia de la Iglesia. (SIN CAMBIOS)
+         */
+        function showHistoryModal() {
+            const modal = document.getElementById('historyModal');
+            const container = document.getElementById('historyTimeline');
+            const titleElement = document.getElementById('history-modal-title');
+            
+            // Llamar a renderHistoryTimeline para que cargue el idioma correcto y limpie contenido antiguo
+            renderHistoryTimeline();
+
+            // Asegurar que el título del modal esté traducido
+            titleElement.textContent = DICTIONARY[currentLang].history_modal_title || DICTIONARY.es.history_modal_title;
+
+            // Mostrar modal
+            modal.classList.remove('hidden');
+            
+            // Reiniciar el scroll a la parte superior cuando se abre
+            container.scrollTop = 0;
+
+            // Iniciar el observer
+            setupHistoryObserver();
+        }
+
+        /**
+         * Renderiza la línea de tiempo de la historia. (MODIFICADA para la responsividad)
+         */
+        function renderHistoryTimeline() {
+            const container = document.getElementById('historyTimeline');
+            if (!container) return;
+
+            // Limpiar el contenido DENTRO del bucle, dejando la línea y el indicador (primeros 2 elementos)
+            const children = Array.from(container.children);
+            children.slice(2).forEach(child => child.remove());
+            
+            let dynamicContent = '';
+            
+            CHURCH_HISTORY.forEach((item, index) => {
+                const translatedTitle = item.title[currentLang] || item.title.es;
+                const translatedText = item.text[currentLang] || item.text.es;
+
+                // MOBILE-FIRST:
+                // Por defecto (móvil), la tarjeta usa col-span-9 y empieza en col-start-4 (dejando espacio a la izq para la línea/punto)
+                let cardClasses = 'col-span-9 col-start-4 text-left';
+
+                // DESKTOP: Sobrescribir con diseño alternante
+                const isLeft = index % 2 === 0;
+                if (isLeft) {
+                    // Desktop Izquierda: ocupa cols 1-4, alineación derecha
+                    cardClasses += ' md:col-span-4 md:col-start-1 md:text-right'; 
+                } else {
+                    // Desktop Derecha: ocupa cols 8-11, alineación izquierda
+                    cardClasses += ' md:col-span-4 md:col-start-8 md:text-left'; 
+                }
+                
+                dynamicContent += `
+                    <div id="history-item-${item.id}" class="timeline-item grid grid-cols-12 gap-4">
+                        
+                        <div class="${cardClasses} relative">
+                            <div class="timeline-content-card transition-all" data-year="${item.year}">
+                                <p class="text-xs font-light text-gray-500">${item.year}</p>
+                                <h4 class="text-xl font-bold light-glow-text mb-2">${translatedTitle}</h4>
+                                <p class="text-sm text-gray-300 mb-4">${translatedText}</p>
+                                <img src="${item.imageUrl}" alt="Evento: ${translatedTitle}" 
+                                     class="w-full h-40 object-cover rounded-lg accent-border border-2 mt-2 opacity-100"
+                                     loading="lazy"
+                                     onerror="this.onerror=null; this.src='https://placehold.co/600x400/1a1a1a/F27A3A?text=Foto+No+Disponible';"
+                                     id="img-item-${item.id}">
+                            </div>
+                        </div>
+
+                        <div class="timeline-dot"></div>
+                    </div>
+                `;
+            });
+
+            // Insertar el nuevo contenido
+            container.insertAdjacentHTML('beforeend', dynamicContent);
+
+            // Recopilar referencias para el observer
+            historyItems.length = 0; 
+            CHURCH_HISTORY.forEach(item => {
+                historyItems.push(document.getElementById(`history-item-${item.id}`));
+            });
+        }
+
+
+        /**
+         * Configura el Intersection Observer para el efecto de scroll spy. (SIN CAMBIOS)
+         */
+        function setupHistoryObserver() {
+            const container = document.getElementById('historyTimeline');
+            const indicator = document.getElementById('timeline-indicator');
+            const items = container.querySelectorAll('.timeline-item');
+            
+            const observerOptions = {
+                root: container, 
+                rootMargin: '0px',
+                threshold: 0.01 
+            };
+
+            const observer = new IntersectionObserver((entries, observer) => {
+                let activeItem = null;
+                
+                entries.forEach(entry => {
+                    const item = entry.target;
+                    const card = item.querySelector('.timeline-content-card');
+                    
+                    if (entry.isIntersecting) {
+                        
+                        // 1. Efecto de desvanecimiento/revelado de la tarjeta
+                        if (entry.intersectionRatio > 0.1) {
+                            card.classList.add('active'); 
+                        } else {
+                             card.classList.remove('active');
+                        }
+                        
+                        // 2. Determinar el ítem "activo" para mover el punto indicador
+                        const rect = item.getBoundingClientRect();
+                        const containerRect = container.getBoundingClientRect();
+                        const itemCenter = rect.top + rect.height / 2;
+                        const containerCenter = containerRect.top + containerRect.height / 2;
+
+                        // Si el centro del ítem está cerca del centro del contenedor (margen de 150px)
+                        if (Math.abs(itemCenter - containerCenter) < 150) { 
+                            activeItem = item;
+                        }
+
+                    } else {
+                        // Desactivar si sale completamente de vista
+                        card.classList.remove('active');
+                    }
+                });
+                
+                // 3. Mover el punto indicador al centro del ítem activo
+                if (activeItem) {
+                    const itemCenter = activeItem.offsetTop + (activeItem.offsetHeight / 2);
+                    indicator.style.top = `${itemCenter}px`;
+                }
+            }, observerOptions);
+
+            // Observar todos los ítems
+            items.forEach(item => observer.observe(item));
+        }
+
+        /**
+         * Renderiza la sección de horarios de culto. (SIN CAMBIOS)
+         */
+        function renderSchedule() {
+            const container = document.getElementById('schedule-container');
+            const titleElement = document.getElementById('schedule-section-title');
+            const messageElement = document.getElementById('schedule-message');
+
+            if (!container || !titleElement || !messageElement) return;
+
+            const langDict = DICTIONARY[currentLang];
+            titleElement.textContent = langDict.schedule_title;
+            messageElement.textContent = langDict.schedule_message;
+
+            container.innerHTML = SCHEDULE.map(item => {
+                const translatedDay = item.day[currentLang] || item.day.es;
+                const translatedActivity = item.activity[currentLang] || item.activity.es;
+                
+                return `
+                    <div class="flex justify-between items-center p-3 bg-[#2a2a2a] rounded-lg border-l-4 accent-border transition duration-300 hover:bg-[#3a3a3a]">
+                        <div class="flex items-center space-x-3">
+                            <i data-lucide="sun" class="w-6 h-6 light-glow-text ${translatedDay.includes('Domingo') ? '' : 'hidden'}"></i>
+                            <i data-lucide="moon" class="w-6 h-6 light-glow-text ${!translatedDay.includes('Domingo') ? '' : 'hidden'}"></i>
+                            <div>
+                                <p class="text-base font-semibold text-white">${translatedDay}</p>
+                                <p class="text-sm text-gray-400">${translatedActivity}</p>
+                            </div>
+                        </div>
+                        <span class="text-lg font-bold light-glow-text">${item.time}</span>
+                    </div>
+                `;
+            }).join('');
+
+            lucide.createIcons();
+        }
+
+        /**
+         * Renderiza el carrusel de fotografías continuo. (SIN CAMBIOS)
+         */
+        function renderCarousel() {
+            const content1 = document.getElementById('marquee-content-1');
+            const content2 = document.getElementById('marquee-content-2');
+            
+            if (!content1 || !content2) return;
+
+            const imagesHtml = CAROUSEL_IMAGES.map(url => `
+                <img src="${url}" alt="Foto de la Iglesia" class="marquee-image" loading="lazy">
+            `).join('');
+
+            content1.innerHTML = imagesHtml;
+            content2.innerHTML = imagesHtml;
+            
+            const container = document.getElementById('carousel-container');
+            if (container) {
+                 content2.style.marginLeft = '-4px'; 
+            }
+        }
+
+
+        /**
+         * Renderiza las tarjetas de ministerios en la sección. (SIN CAMBIOS)
+         */
+        function renderMinistries() {
+            const container = document.getElementById('ministries-container');
+            if (!container) return;
+
+            container.innerHTML = MINISTRIES.map(ministry => {
+                const translatedTitle = ministry.title[currentLang] || ministry.title.es;
+                return `
+                    <div class="ministry-glow-card flex flex-col items-center p-4 sm:p-6 bg-[#1a1a1a] rounded-xl text-center border-t-2 border-[#F27A3A] transition hover:scale-[1.02] active:scale-[0.98] focus:outline-none"
+                        onclick="showMinistryDetail('${ministry.id}')" role="button" tabindex="0"
+                        aria-label="${translatedTitle}">
+                        <i data-lucide="${ministry.icon}" class="w-10 h-10 sm:w-12 sm:h-12 accent-color light-glow-text" style="stroke-width: 1.5;"></i>
+                        <p class="mt-4 text-xs sm:text-base font-semibold text-white">${translatedTitle}</p>
+                    </div>
+                `;
+            }).join('');
+
+            lucide.createIcons();
+        }
+
+        /**
+         * Renderiza la vista de calendario/eventos. (SIN CAMBIOS)
+         */
+        function renderCalendar() {
+            const container = document.getElementById('calendar-view');
+            if (!container) return;
+            const langDict = DICTIONARY[currentLang];
+
+            container.innerHTML = EVENTS.map(event => {
+                const translatedTitle = event.title[currentLang] || event.title.es;
+                return `
+                    <div class="ministry-glow-card bg-[#1a1a1a] p-4 rounded-xl flex items-center space-x-4 border-l-4 accent-border shadow-md transition hover:scale-[1.02] active:scale-[0.98]"
+                        onclick="showEventDetail(${event.id})" role="button" tabindex="0"
+                        aria-label="${translatedTitle}">
+                        <div class="flex-shrink-0 text-center">
+                            <i data-lucide="calendar" class="w-8 h-8 light-glow-text"></i>
+                        </div>
+                        <div>
+                            <p class="text-sm sm:text-lg font-bold text-white">${translatedTitle}</p>
+                            <p class="text-xs text-gray-400">${event.date} - ${event.time}</p>
+                            <p class="text-xs text-gray-500">${event.location}</p>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            
+            lucide.createIcons();
+        }
+
+        /**
+         * Ajusta los textos de la UI según el idioma seleccionado. (SIN CAMBIOS EN LÓGICA)
+         */
+        function setLanguage(lang) {
+            currentLang = lang;
+            const dict = DICTIONARY[lang];
+
+            // 1. Traducción de títulos principales de la página
+            document.getElementById('header-title-text').innerHTML = dict.main_title; 
+            document.querySelector('#twitch-section h2').innerHTML = `<i data-lucide="zap" class="inline-block mr-2 w-6 h-6 md:w-7 md:h-7"></i> ${dict.twitch_section_title}`;
+            document.getElementById('twitch-note').textContent = dict.twitch_note;
+            document.getElementById('ministries-section-title').textContent = dict.ministries_title;
+            document.getElementById('calendar-section-title').textContent = dict.events_title;
+            
+            // 2. Traducción del título del carrusel
+            const carouselTitle = document.getElementById('carousel-title');
+            if (carouselTitle) {
+                carouselTitle.textContent = dict.carousel_title;
+            }
+            
+            // 3. Traducción del botón de historia y redes sociales
+            const historyButton = document.getElementById('show-history-button');
+            if (historyButton) {
+                historyButton.innerHTML = `<i data-lucide="scroll" class="inline-block w-4 h-4 sm:w-5 sm:h-5 sm:mr-2"></i> <span class="hidden md:inline">${dict.history_button}</span>`;
+                historyButton.setAttribute('title', dict.history_button);
+            }
+            document.getElementById('link-facebook').setAttribute('title', lang === 'es' ? 'Facebook' : 'Facebook');
+            document.getElementById('link-instagram').setAttribute('title', lang === 'es' ? 'Instagram' : 'Instagram');
+            document.getElementById('lang-toggle').setAttribute('title', lang === 'es' ? 'Cambiar Idioma' : 'Change Language');
+            
+            // 4. Traducción del título del modal de historia 
+            const historyModalTitle = document.getElementById('history-modal-title');
+            if (historyModalTitle) {
+                 historyModalTitle.textContent = dict.history_modal_title || DICTIONARY.es.history_modal_title;
+            }
+            
+            // 5. Re-renderizar secciones para aplicar títulos traducidos
+            renderMinistries(); 
+            renderCalendar();
+            renderSchedule(); 
+            
+            // FIX: Si el modal de historia está abierto, re-renderizar su contenido para traducir los textos de la historia.
+            const historyModal = document.getElementById('historyModal');
+            if (historyModal && !historyModal.classList.contains('hidden')) {
+                renderHistoryTimeline();
+            }
+            
+            // 6. Re-renderizar iconos (siempre necesario después de cambiar innerHTML)
+            lucide.createIcons();
+        }
+
+
+        // --- EVENT LISTENERS ---
+
+        // Evento para el cambio de idioma
+        document.getElementById('lang-toggle').addEventListener('click', () => {
+            currentLang = currentLang === 'es' ? 'en' : 'es';
+            setLanguage(currentLang);
+        });
+        
+        // Evento para mostrar el modal de Historia
+        document.getElementById('show-history-button').addEventListener('click', showHistoryModal);
+        
+        // --- INICIALIZACIÓN DE LA PÁGINA ---
+
+        window.onload = function() {
+            setLanguage(currentLang); // Set initial language (default is ES)
+            renderCarousel(); // Inicializar carrusel
+        };
+
+        // Escucha global para cerrar modales al presionar ESC
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                const modals = document.querySelectorAll('.modal-backdrop');
+                modals.forEach(modal => {
+                    if (!modal.classList.contains('hidden')) {
+                        modal.classList.add('hidden');
+                    }
+                });
+            }
+        });
+
+    </script>
+</body>
+</html>
